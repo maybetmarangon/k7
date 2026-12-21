@@ -1,0 +1,160 @@
+# Builds K7 for Windows, Linux and macOS from a tag (v1.2.3) and publishes a GitHub Release.
+# The Windows installer is Authenticode-signed through SignPath Foundation (free for open source),
+# then its updater signature (Tauri/minisign) is made again on the signed file.
+#
+# Repository secrets:
+#   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD  updater key (k7.key) and its password
+#   SIGNPATH_API_TOKEN                                              CI user token from SignPath
+# Repository variables:
+#   SIGNPATH_ORGANIZATION_ID                                        from the SignPath dashboard URL
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  ECHOPOD: https://github.com/BasilSkyWalk/echopod/releases/latest/download
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # until SignPath approves the project, releases go out unsigned
+      SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      # echo-sync is EchoPod's own tool (GPL-3.0, BasilSkyWalk/echopod); K7 runs it as a separate program.
+      - name: Get echo-sync
+        shell: bash
+        run: curl -fL -o src-tauri/binaries/echo-sync-x86_64-pc-windows-msvc.exe "$ECHOPOD/echo-sync-windows-x64.exe"
+      - run: npm ci
+      - name: Build (unsigned)
+        run: npx tauri build --bundles nsis
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Upload unsigned installer
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-unsigned
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+      - name: Sign with SignPath
+        if: env.SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: k7
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Updater signature of the signed installer
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ "$SIGNPATH" != "true" ]; then mkdir -p signed && cp src-tauri/target/release/bundle/nsis/*-setup.exe signed/; fi
+          f=$(ls signed/*-setup.exe)
+          npx tauri signer sign "$f"
+          mkdir -p out && cp "$f" "$f.sig" out/
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: out/* }
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - name: Get echo-sync
+        run: |
+          curl -fL -o src-tauri/binaries/echo-sync-x86_64-unknown-linux-gnu "$ECHOPOD/echo-sync-linux-x64"
+          chmod +x src-tauri/binaries/echo-sync-x86_64-unknown-linux-gnu
+      - run: npm ci
+      - name: Tests
+        run: cd src-tauri && cargo test
+      - run: npx tauri build --bundles deb,appimage
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - name: Get echo-sync
+        run: |
+          curl -fL -o src-tauri/binaries/echo-sync-aarch64-apple-darwin "$ECHOPOD/echo-sync-macos-arm64"
+          chmod +x src-tauri/binaries/echo-sync-aarch64-apple-darwin
+      - run: npm ci
+      - run: npx tauri build --bundles app,dmg
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            src-tauri/target/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/release/bundle/macos/*.app.tar.gz.sig
+
+  release:
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: latest.json for the in-app updater
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          U="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          exe=$(cd dist && ls *-setup.exe); img=$(cd dist && ls *.AppImage); mac=$(cd dist && ls *.app.tar.gz)
+          jq -n --arg v "$V" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg ws "$(cat dist/$exe.sig)" --arg wu "$U/$exe" \
+            --arg ls "$(cat dist/$img.sig)" --arg lu "$U/$img" \
+            --arg ms "$(cat dist/$mac.sig)" --arg mu "$U/$mac" \
+            '{version:$v, pub_date:$d, notes:"See the release notes on GitHub.", platforms:{
+               "windows-x86_64-nsis":{signature:$ws,url:$wu}, "windows-x86_64":{signature:$ws,url:$wu},
+               "linux-x86_64":{signature:$ls,url:$lu}, "darwin-aarch64":{signature:$ms,url:$mu}}}' > dist/latest.json
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: K7 ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: dist/*
