@@ -3,7 +3,42 @@ use super::*;
 use std::path::Path;
 use tauri::Manager;
 
+/// Biblioteca de teste em /tmp/k7test/lib, gerada com o ffmpeg (tons de 3 s com tags).
+fn fixture() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let lib = Path::new("/tmp/k7test/lib");
+        if lib.join("Radiohead/OK Computer/cover.jpg").exists() {
+            return;
+        }
+        let ff = |args: &[&str], out: &Path| {
+            std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+            let ok = std::process::Command::new("ffmpeg")
+                .args(["-v", "quiet", "-y"])
+                .args(args)
+                .arg(out)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            assert!(ok, "os testes precisam do ffmpeg (com libmp3lame e libvorbis) para criar {}", out.display());
+        };
+        let tone = ["-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-ac", "1"];
+        let tagged = |extra: &[&str], out: &str| {
+            let mut a: Vec<&str> = tone.to_vec();
+            a.extend_from_slice(extra);
+            ff(&a, &lib.join(out));
+        };
+        tagged(&["-metadata", "title=You Don't Know Me", "-metadata", "artist=Caetano Veloso", "-metadata", "album=Transa: 1972?", "-metadata", "track=1"], "Caetano/Transa/01 You Don't Know Me.mp3");
+        tagged(&["-metadata", "title=Nine Out of Ten", "-metadata", "artist=Caetano Veloso", "-metadata", "album=Transa: 1972?", "-metadata", "track=2"], "Caetano/Transa/02.mp3");
+        tagged(&["-c:a", "libvorbis", "-metadata", "title=Ogg Song", "-metadata", "artist=Fulano", "-metadata", "album=Ogg Album"], "Misc/song.ogg");
+        tagged(&["-metadata", "title=Airbag", "-metadata", "artist=Radiohead", "-metadata", "album=OK Computer", "-metadata", "track=1", "-metadata", "date=1997", "-metadata", "genre=Rock"], "Radiohead/OK Computer/01.flac");
+        tagged(&["-metadata", "title=Paranoid Android", "-metadata", "artist=Radiohead", "-metadata", "album=OK Computer", "-metadata", "track=2", "-metadata", "date=1997"], "Radiohead/OK Computer/02.flac");
+        ff(&["-f", "lavfi", "-i", "color=c=0x3366aa:s=300x300", "-frames:v", "1"], &lib.join("Radiohead/OK Computer/cover.jpg"));
+    });
+}
+
 fn app_with(data: &Path) -> tauri::App<tauri::test::MockRuntime> {
+    fixture();
     let app = tauri::test::mock_builder()
         .plugin(tauri_plugin_shell::init())
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
@@ -16,6 +51,7 @@ fn app_with(data: &Path) -> tauri::App<tauri::test::MockRuntime> {
 
 #[test]
 fn ponta_a_ponta() {
+    fixture();
     let root = Path::new("/tmp/k7test");
     let card = root.join("card");
     let _ = std::fs::remove_dir_all(&card);
@@ -81,6 +117,7 @@ fn ponta_a_ponta() {
 
 #[test]
 fn podcasts_e_marcadores() {
+    fixture();
     let root = Path::new("/tmp/k7test2");
     let _ = std::fs::remove_dir_all(root);
     let card = root.join("card");
@@ -141,6 +178,7 @@ fn podcasts_e_marcadores() {
 
 #[test]
 fn escaner_e_tags() {
+    fixture();
     let root = Path::new("/tmp/k7test3");
     let _ = std::fs::remove_dir_all(root);
     let card = root.join("card");
@@ -223,12 +261,14 @@ fn escaner_e_tags() {
 
 #[test]
 fn relogio_igual_ao_echo_sync() {
+    fixture();
     let hex: String = device::clock_record(1797862291, -180).iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(hex, "45434c4b010000009333296b4cff00001aea6da7");
 }
 
 #[test]
 fn letras_capa_audiolivros_lastfm() {
+    fixture();
     let root = Path::new("/tmp/k7test4");
     let _ = std::fs::remove_dir_all(root);
     let (card, lib, books) = (root.join("card"), root.join("lib"), root.join("livros"));
@@ -327,6 +367,7 @@ fn letras_capa_audiolivros_lastfm() {
 
 #[test]
 fn inteligentes_faltando_progresso_firmware() {
+    fixture();
     assert!(firmware::wanted("MINIV898.IMG", true) && !firmware::wanted("HIFIEC90.IMG", true));
     assert!(firmware::wanted("HIFIEC90.IMG", false) && !firmware::wanted("MINIV898.IMG", false));
     assert!(!firmware::wanted("SHA256SUMS.txt", false));
@@ -393,6 +434,7 @@ fn inteligentes_faltando_progresso_firmware() {
 #[test]
 #[ignore]
 fn demo() {
+    fixture();
     let root = Path::new("/tmp/demo");
     let card = root.join("card");
     let _ = std::fs::remove_dir_all(&card);
@@ -440,6 +482,7 @@ fn demo() {
 #[test]
 #[ignore]
 fn nuvem() {
+    fixture();
     use crate::cloud::*;
     let mk = |dir: &str, prefix: &str| {
         let d = Path::new("/tmp/k7nuvem").join(dir);
@@ -510,6 +553,7 @@ fn nuvem() {
 
 #[test]
 fn novidades_05() {
+    fixture();
     let root = Path::new("/tmp/k7test05");
     let _ = std::fs::remove_dir_all(root);
     let lib = root.join("lib");
@@ -614,6 +658,7 @@ fn novidades_05() {
 
 #[test]
 fn importar_playlists() {
+    fixture();
     use crate::plimport::*;
     let root = Path::new("/tmp/k7imp");
     let _ = std::fs::remove_dir_all(root);
@@ -703,6 +748,7 @@ fn importar_playlists() {
 
 #[test]
 fn relatorio_de_erro() {
+    fixture();
     let root = Path::new("/tmp/k7err");
     let _ = std::fs::remove_dir_all(root);
     let app = app_with(&root.join("data"));
@@ -725,6 +771,7 @@ fn relatorio_de_erro() {
 #[test]
 #[ignore]
 fn relatorio_no_servidor() {
+    fixture();
     let root = Path::new("/tmp/k7err2");
     let _ = std::fs::remove_dir_all(root);
     let app = app_with(&root.join("data"));

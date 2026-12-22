@@ -13,12 +13,17 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da versão (ex.: v0.6.0). Publica os arquivos nessa release, criando-a se não existir."
+        required: true
 
 permissions:
   contents: write
   actions: read
 
 env:
+  TAG: ${{ inputs.tag || github.ref_name }}
   ECHOPOD: https://github.com/BasilSkyWalk/echopod/releases/latest/download
 
 jobs:
@@ -82,7 +87,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf ffmpeg
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - uses: dtolnay/rust-toolchain@stable
@@ -109,6 +114,9 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    # macOS runners are sometimes unavailable; the release goes out without it if needed
+    continue-on-error: true
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -135,26 +143,39 @@ jobs:
 
   release:
     needs: [windows, linux, macos]
+    if: ${{ always() && needs.windows.result == 'success' && needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-        with: { path: dist, merge-multiple: true }
+        with: { name: windows, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: linux, path: dist }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: macos, path: dist }
+      - name: Flatten
+        run: find dist -mindepth 2 -type f -exec mv -t dist {} + && ls -la dist
       - name: latest.json for the in-app updater
         shell: bash
         run: |
-          V="${GITHUB_REF_NAME#v}"
-          U="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
-          exe=$(cd dist && ls *-setup.exe); img=$(cd dist && ls *.AppImage); mac=$(cd dist && ls *.app.tar.gz)
+          V="${TAG#v}"
+          U="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          exe=$(cd dist && ls *-setup.exe); img=$(cd dist && ls *.AppImage); mac=$(cd dist && ls *.app.tar.gz 2>/dev/null || true)
           jq -n --arg v "$V" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --arg ws "$(cat dist/$exe.sig)" --arg wu "$U/$exe" \
             --arg ls "$(cat dist/$img.sig)" --arg lu "$U/$img" \
-            --arg ms "$(cat dist/$mac.sig)" --arg mu "$U/$mac" \
             '{version:$v, pub_date:$d, notes:"See the release notes on GitHub.", platforms:{
                "windows-x86_64-nsis":{signature:$ws,url:$wu}, "windows-x86_64":{signature:$ws,url:$wu},
-               "linux-x86_64":{signature:$ls,url:$lu}, "darwin-aarch64":{signature:$ms,url:$mu}}}' > dist/latest.json
+               "linux-x86_64":{signature:$ls,url:$lu}}}' > dist/latest.json
+          if [ -n "$mac" ]; then
+            jq --arg ms "$(cat dist/$mac.sig)" --arg mu "$U/$mac" '.platforms["darwin-aarch64"]={signature:$ms,url:$mu}' dist/latest.json > dist/l.json && mv dist/l.json dist/latest.json
+          fi
+          cat dist/latest.json
+
       - uses: softprops/action-gh-release@v2
         with:
-          name: K7 ${{ github.ref_name }}
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          tag_name: ${{ env.TAG }}
+          name: K7 ${{ env.TAG }}
+          prerelease: ${{ contains(env.TAG, '-') }}
           generate_release_notes: true
           files: dist/*
